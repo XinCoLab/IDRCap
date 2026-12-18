@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import shutil
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -15,6 +16,15 @@ from transformers import AutoConfig, AutoModel, AutoModelForCausalLM, AutoTokeni
 from transformers.modeling_outputs import BaseModelOutput
 
 from routing import ReferenceRouter
+
+
+def image_files(folder):
+    if (folder / ".incomplete").exists():
+        raise ValueError(f"Interrupted preparation in {folder}. Run prepare.py again.")
+    paths = sorted(folder.glob("*.npz"), key=lambda path: int(path.stem))
+    if not paths:
+        raise ValueError(f"No image features in {folder}. Run prepare.py first.")
+    return paths
 
 
 def load_model(args):
@@ -125,9 +135,9 @@ def generate(path, model, tokenizer, router):
     return tokens[0, len(prefix):].tolist()
 
 
-def caption(args, paths, model, tokenizer, router):
+def caption(paths, output, model, tokenizer, router, weights):
     if router is not None:
-        router.load_state_dict(load_file(str(args.weights)))
+        router.load_state_dict(load_file(str(weights)))
         router.eval()
     results = []
     for path in tqdm(paths, desc="Captioning", unit="image"):
@@ -135,10 +145,34 @@ def caption(args, paths, model, tokenizer, router):
         text = tokenizer.decode(tokens).replace(tokenizer.pad_token, "").strip()
         text = text.removeprefix(tokenizer.bos_token).removesuffix(tokenizer.eos_token).strip()
         results.append({"image_id": int(path.stem), "caption": text})
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    temp = args.output.with_name(args.output.name + ".tmp")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temp = output.with_name(output.name + ".tmp")
     temp.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
-    temp.replace(args.output)
+    temp.replace(output)
+
+
+def select_best(directory, epochs, paths, refs, model, tokenizer, router):
+    from score import cider
+
+    model.eval()
+    scores = {}
+    for epoch in range(1, epochs + 1):
+        weights = directory / f"epoch-{epoch}.safetensors"
+        output = directory / f"val-{epoch}.json"
+        print(f"Validating {weights.name}", flush=True)
+        caption(paths, output, model, tokenizer, router, weights)
+        scores[weights.name] = cider(refs, output)
+    # Compare full precision, retaining the first epoch on an exact tie.
+    best = max(scores, key=scores.get)
+    temp = directory / "best.tmp"
+    shutil.copyfile(directory / best, temp)
+    temp.replace(directory / "best.safetensors")
+    report = {"best": best, "validation_cider": scores}
+    temp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
+    temp.replace(directory / "selection.json")
+    print("CIDEr   Validation checkpoint")
+    for name, value in scores.items():
+        print(f"{value:6.2f}  {name}" + ("  <- best" if name == best else ""))
 
 
 def main():
@@ -155,6 +189,8 @@ def main():
     training.add_argument("--seed", type=int, default=20260927)
     training.add_argument("--epochs", type=int, choices=range(1, 11), default=7)
     training.add_argument("--batch-size", type=int, default=128)
+    training.add_argument("--validation", nargs=2, type=Path, metavar=("FEATURES", "ANNOTATIONS"),
+                          help="Evaluate each epoch on this split and save best.safetensors")
     mode = inference.add_mutually_exclusive_group(required=True)
     mode.add_argument("--weights", type=Path)
     mode.add_argument("--baseline", action="store_true", help="SmallCap on the same ranked references")
@@ -163,11 +199,22 @@ def main():
         if args.batch_size < 1:
             parser.error("--batch-size must be positive")
         torch.manual_seed(args.seed)
-    if (args.features / ".incomplete").exists():
-        parser.error("Feature preparation was interrupted. Rerun prepare.py for this split.")
-    paths = sorted(args.features.glob("*.npz"), key=lambda path: int(path.stem))
-    if not paths:
-        parser.error("No image features found. Run prepare.py first.")
+    paths = image_files(args.features)
+    if args.command == "train" and args.validation:
+        from score import references
+
+        folder, annotations = args.validation
+        validation = image_files(folder)
+        refs = references(annotations, "val")
+        if {int(path.stem) for path in validation} != refs.keys() or len(validation) != len(refs):
+            parser.error("Validation features and annotations must cover the same image IDs")
+        if any(int(path.stem) in refs for path in paths):
+            parser.error("Training and validation image IDs overlap")
+    if args.command == "caption" and args.weights:
+        if args.weights.name == "best.safetensors" and (args.weights.parent / ".selecting").exists():
+            parser.error("Training or validation is incomplete. Specify a completed checkpoint explicitly.")
+        if not args.weights.is_file():
+            parser.error(f"Missing router weights: {args.weights}")
     model, tokenizer = load_model(args)
     router = None
     if args.command == "train" or args.weights:
@@ -176,9 +223,16 @@ def main():
         router.to(model.device)
         router.install(model)
     if args.command == "train":
+        if args.validation:
+            args.output.mkdir(parents=True, exist_ok=True)
+            pending = args.output / ".selecting"
+            pending.touch()
         train(args, paths, model, tokenizer, router)
+        if args.validation:
+            select_best(args.output, args.epochs, validation, refs, model, tokenizer, router)
+            pending.unlink()
     else:
-        caption(args, paths, model, tokenizer, router)
+        caption(paths, args.output, model, tokenizer, router, args.weights)
 
 
 if __name__ == "__main__":
