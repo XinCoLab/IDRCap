@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv*/
+.env*
+data/
+datastore/
+features/
+predictions/
+checkpoints/
+smallcap/
+*.jsonl
+*.npz
+*.pt
+*.pth
+*.bin
+*.safetensors
