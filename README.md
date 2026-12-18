@@ -138,3 +138,8 @@ and the [GPT-2 tokenizer](https://huggingface.co/gpt2). Set `SMALLCAP_DIR`, `BAS
 Override the data and output paths with `DATA_DIR`, `DATASTORE_DIR`, `FEATURES_DIR`,
 `CHECKPOINT_DIR` and `PREDICTIONS_DIR`. Relative paths resolve from this repository.
 The model implementation is in [alignment.py](alignment.py) and [routing.py](routing.py).
+
+## License
+
+The original IDRCap code is available under the [MIT License](LICENSE).
+Third-party code, datasets, and model weights retain their respective terms.
