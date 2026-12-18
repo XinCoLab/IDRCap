@@ -70,6 +70,20 @@ Use the [SmallCap COCO datastore](https://github.com/RitaRamo/smallcap#readme) w
 features to `features/{train,val,test}/`. To regenerate a single split, pass its name,
 for example `bash prepare.sh val`. The default mode replaces the selected retrieval lists.
 
+### Matching the paper's COCO reference inputs
+
+Use `bash prepare.sh all --fixed` with `coco_references.npz` from the supplementary
+material. It reads four ordered caption indices per image from that file and looks
+up the corresponding text in `datastore/coco_index_captions.json`. The script checks
+the caption list order and the split IDs. Set `REFERENCE_IDS` if the archive is not
+one directory above this repository. For a trained router, use `bash prepare.sh test --fixed`.
+
+This option reproduces the reference choices for caption quality evaluation. It skips
+retrieval and reranking but still computes image-conditioned features. Online latency
+measurements instead retrieve one image at a time. Batched and single-image retrieval
+can give different candidates near the cutoff. Keep separate output directories when
+comparing the two modes. Neither cached captioning command measures online latency.
+
 Retrieval uses CLIP RN50x64 and the top 100 candidates. Training includes the train and restval
 splits. The search drops matches to the current image's normalized reference captions before
 taking the top 100. BLIP ranks the candidates by the difference between its match and
